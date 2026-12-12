@@ -1,5 +1,6 @@
 const $ = s => document.querySelector(s)
 const icons = {
+  folder:'M3 7V5q0-1 2-1h5l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V7Z',
   sun:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5 M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
   moon:'M21 13A9 9 0 0 1 11 3 9 9 0 1 0 21 13Z',
   help:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 5 2.2Q12 12.5 12 14M12 17h.01',
@@ -87,7 +88,10 @@ reduced.onchange=()=>requestAnimationFrame(animate)
 requestAnimationFrame(animate)
 
 const input=$('#url'),quality=$('#quality'),submit=$('#submit'),statusEl=$('#status')
-let format='mp4',timer,controller,info,busy=false,pending
+let format='mp4',timer,controller,info,busy=false,pending,source,job
+const smallDevice = navigator.deviceMemory <= 4 || matchMedia('(pointer:coarse)').matches
+const limitMB = smallDevice ? 48 : 96
+const clientLimit = window.Worker && window.WebAssembly ? limitMB * 1024 ** 2 : 0
 function status(msg='',error=false){
   statusEl.hidden=!msg;statusEl.textContent=msg;statusEl.classList.toggle('error',error)
 }
@@ -95,8 +99,8 @@ function update(){
   const mp3=format==='mp3'
   $('#mp4').setAttribute('aria-pressed',!mp3)
   $('#mp3').setAttribute('aria-pressed',mp3)
-  quality.disabled=mp3||busy
-  $('#choice').textContent=mp3?'320 kb/s':quality.selectedOptions[0].text
+  quality.disabled=mp3||busy||!!source
+  $('#choice').textContent=mp3?'320 kb/s':source?'Calidad original':quality.selectedOptions[0].text
   icon($('.quality i'),mp3?'audio':'bars')
 }
 quality.onchange=update
@@ -110,9 +114,9 @@ function valid(){
     return /^https?:$/.test(url.protocol)&&/^(?:(?:www|m|music|vm|vt)\.)?(?:youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch)$/.test(url.host)&&url.pathname.length>1
   }catch{return false}
 }
-async function post(action,signal){
+async function post(action,signal,client_limit=0){
   const res=await fetch('/api/index',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({url:input.value.trim(),action,quality:Number(quality.value)}),signal})
+    body:JSON.stringify({url:input.value.trim(),action,client_limit,quality:Number(quality.value)}),signal})
   if(!res.ok){
     const error=await res.json().catch(()=>({}))
     throw Error(typeof error.detail==='string'?error.detail:'No se pudo procesar el enlace. Vuelve a intentarlo.')
@@ -136,6 +140,8 @@ async function inspect(){
   }catch(e){if(!signal.aborted)status(e.message,true)}
 }
 input.oninput=()=>{
+  source=null;input.readOnly=false
+  icon($('.url i'),'link')
   clearTimeout(timer);controller?.abort();pending=null;info=null;status()
   $('#title').hidden=true
   $('#clear').hidden=!input.value;$('#paste').hidden=!!input.value
@@ -150,34 +156,132 @@ $('#paste').onclick=async()=>{
     if(!valid())status('Copia primero un enlace de video compatible.',true)
   }catch{status('Pega el enlace directamente en el campo con Ctrl + V o mantén pulsado.',true)}
 }
+$('#choose').onclick=()=>$('#file').click()
+$('#file').onchange=()=>{
+  const file=$('#file').files[0]
+  $('#file').value=''
+  if(!file||busy)return
+  if(!clientLimit)return status('Tu navegador no admite la conversión local.',true)
+  if(!file.size||file.size>clientLimit)return status('Elige un archivo de hasta '+limitMB+' MB para procesarlo en este dispositivo.',true)
+  input.value=''
+  input.oninput()
+  source=file
+  input.readOnly=true
+  input.value=file.name
+  icon($('.url i'),'folder')
+  $('#paste').hidden=true
+  $('#clear').hidden=false
+  if(file.type.startsWith('audio/'))format='mp3'
+  update()
+  status('Este archivo se procesará aquí, sin subirlo a internet.')
+}
+
 function lock(value){
   busy=value
-  for(const el of [input,$('#mp3'),$('#mp4'),$('#clear'),submit])el.disabled=value
+  for(const el of [input,$('#mp3'),$('#mp4'),$('#clear'),$('#paste'),submit])el.disabled=value
+  $('#choose').hidden=value
+  $('#cancel').hidden=!value
   icon($('#submit i'),value?'load':'download')
   $('#submit span').textContent=value?'Preparando archivo…':'Descargar'
   update()
 }
+
+function convertHere(tracks,aac,signal){
+  signal.throwIfAborted()
+  status('Cargando el conversor en este dispositivo…')
+  return new Promise((resolve,reject)=>{
+    const worker=new Worker('/ffmpeg/convert.js')
+    const stop=()=>{
+      worker.terminate()
+      clearTimeout(timeout)
+      signal.removeEventListener('abort',fail)
+    }
+    const fail=()=>{
+      stop()
+      reject(Error('No se pudo convertir el archivo aquí. Comprueba que incluya la pista elegida o prueba otro formato.'))
+    }
+    const timeout=setTimeout(fail,180000)
+    signal.addEventListener('abort',fail,{once:true})
+    worker.onerror=fail
+    worker.onmessageerror=fail
+    worker.onmessage=({data})=>{
+      if(data.percent){
+        status('Procesando en tu dispositivo · '+data.percent+' %')
+        return
+      }
+      if(data.error||!data.bytes?.length)return fail()
+      stop()
+      const file=new Blob([data.bytes],{type:format==='mp3'?'audio/mpeg':'video/mp4'})
+      resolve({file,muted:data.muted,local:true})
+    }
+    worker.postMessage({tracks,format,aac},tracks)
+  })
+}
+
+async function fromLink(signal,limit){
+  status(limit?'Obteniendo las pistas del enlace…':'Procesando el enlace en el servidor…')
+  const res=await post(format,signal,limit)
+  const name=decodeURIComponent(res.headers.get('Content-Disposition')?.split("UTF-8''")[1]||'Bájalo.'+format)
+  const size=Number(res.headers.get('X-File-Size'))
+  const raw=res.headers.get('X-Track-Sizes')
+  if(!raw){
+    const file=await res.blob()
+    if(!file.size||(size&&file.size!==size)||file.type!==(format==='mp3'?'audio/mpeg':'video/mp4')){
+      throw Error('Archivo incompleto. Prueba con otra calidad.')
+    }
+    return {file,name,muted:res.headers.get('X-Muted')==='1',local:false}
+  }
+  const sizes=raw.split(',').map(Number)
+  if(!limit||sizes.length>2||sizes.some(n=>!Number.isSafeInteger(n)||n<=0)||
+     sizes.reduce((a,b)=>a+b,0)!==size||size>limit)throw Error('El tamaño de las pistas no es válido.')
+  const bytes=await res.arrayBuffer()
+  if(bytes.byteLength!==size)throw Error('Transferencia incompleta. Vuelve a intentarlo.')
+  const tracks=sizes.length===1?[bytes]:[bytes.slice(0,sizes[0]),bytes.slice(sizes[0])]
+  try{
+    const result=await convertHere(tracks,res.headers.get('X-Audio-Codec')==='aac',signal)
+    return {...result,name}
+  }catch(error){
+    if(signal.aborted)throw error
+    return fromLink(signal,0)
+  }
+}
+
+$('#cancel').onclick=()=>{
+  controller?.abort()
+  job?.abort()
+}
 $('form').onsubmit=async event=>{
   event.preventDefault()
   if(busy)return
-  if(!valid()){status('Pega un enlace de YouTube, TikTok, Instagram o Facebook.',true);input.focus();return}
+  if(!source&&!valid()){status('Pega un enlace de YouTube, TikTok, Instagram o Facebook.',true);input.focus();return}
   clearTimeout(timer)
+  job=new AbortController()
+  const {signal}=job
+  let timedOut=false
+  const timeout=setTimeout(()=>{timedOut=true;$('#cancel').click()},300000)
   lock(true)
   try{
-    if(pending){await pending;pending=null;if(!info)return}
+    if(pending){await pending;pending=null;signal.throwIfAborted();if(!info)return}
     if(info&&((format==='mp3'&&!info.audio)||(format==='mp4'&&!info.qualities.length))){
       status('Este formato no está disponible para el enlace.',true);return
     }
-    status('Procesando el archivo. Mantén esta página abierta.')
-    const res=await post(format,AbortSignal.timeout(300000))
-    const file=await res.blob(),size=Number(res.headers.get('X-File-Size'))
-    if(!file.size||(size&&file.size!==size)||!['audio/mpeg','video/mp4'].includes(file.type))throw Error('Archivo incompleto. Prueba con otra calidad.')
+    let result
+    if(source){
+      result=await convertHere([await source.arrayBuffer()],false,signal)
+      result.name=(source.name.replace(/\.[^.]+$/,'')||'Bájalo')+'.'+format
+    }else{
+      result=await fromLink(signal,clientLimit)
+    }
+    signal.throwIfAborted()
     const a=document.createElement('a')
-    a.href=URL.createObjectURL(file)
-    a.download=decodeURIComponent(res.headers.get('Content-Disposition')?.split("UTF-8''")[1]||'Bájalo.'+format)
+    a.href=URL.createObjectURL(result.file)
+    a.download=result.name
     document.body.append(a);a.click();a.remove()
     setTimeout(()=>URL.revokeObjectURL(a.href),60000)
-    status(res.headers.get('X-Muted')==='1'?'Descarga iniciada. La plataforma entregó el video sin audio.':'Archivo listo. Revisa las descargas de tu navegador.')
-  }catch(e){status(e.name==='TimeoutError'?'Se agotó el tiempo. Prueba una calidad menor.':e.message,true)}
-  finally{lock(false)}
+    const where=result.local?'en tu dispositivo':'en el servidor'
+    status('Procesado '+where+'. '+(result.muted?'El video no incluye audio.':'Descarga iniciada.'))
+  }catch(e){
+    if(signal.aborted)status(timedOut?'Se agotó el tiempo. Prueba una calidad menor.':'Descarga cancelada.',timedOut)
+    else status(e.message,true)
+  }finally{clearTimeout(timeout);job=null;lock(false)}
 }

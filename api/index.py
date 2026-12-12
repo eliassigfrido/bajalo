@@ -34,6 +34,7 @@ EXTRACTORS = ['Youtube', 'TikTok', 'vm.tiktok', 'Instagram', 'Facebook', 'facebo
 class Job(BaseModel):
     url: str = Field(max_length=2048)
     action: Literal['info', 'mp3', 'mp4']
+    client_limit: int = Field(default=0, ge=0, le=96 * 1024**2)
     quality: int = Field(default=0, ge=-2, le=20000)
 
 
@@ -123,10 +124,35 @@ def convert(files, output, audio_only, separate, copy_aac=False):
                    stderr=subprocess.DEVNULL, timeout=100)
 
 
-def chunks(output):
-    with output.open('rb') as stream:
-        while block := stream.read(256 * 1024):
-            yield block
+def chunks(paths):
+    for path in paths:
+        with path.open('rb') as stream:
+            while block := stream.read(256 * 1024):
+                yield block
+
+
+def media_response(files, headers, tmp, mime):
+    headers['Cache-Control'] = 'private, no-store'
+    headers['X-File-Size'] = str(sum(p.stat().st_size for p in files))
+    return StreamingResponse(chunks(files), headers=headers, media_type=mime,
+                             background=BackgroundTask(cleanup, tmp))
+
+
+def client_response(job, files, tmp, name, codec):
+    # One streamed response keeps both inputs tied to the same extraction.
+    sizes = [path.stat().st_size for path in files]
+    if not job.client_limit or sum(sizes) > job.client_limit:
+        return None
+    return media_response(files, {
+        'Content-Disposition': disposition(name, job.action),
+        'X-Track-Sizes': ','.join(map(str, sizes)),
+        'X-Audio-Codec': 'aac' if codec.startswith(('aac', 'mp4a')) else 'other',
+        'X-Content-Type-Options': 'nosniff',
+    }, tmp, 'application/octet-stream')
+
+
+def disposition(name, ext):
+    return "attachment; filename*=UTF-8''" + quote(name + '.' + ext)
 
 
 @app.post('/api/index')
@@ -178,6 +204,11 @@ def process(job: Job, request: Request):
             output = Path(tmp.name) / ('result.' + job.action)
             # Some progressive streams omit codec metadata and may be muted.
             codec = tracks[-1].get('acodec') or ''
+            name = re.sub(r'[^\w .()-]', '', title).strip(' .') or 'Bajalo'
+            response = client_response(job, files, tmp, name, codec)
+            if response is not None:
+                tmp = None
+                return response
             muted = codec == 'none'
             if not codec:
                 probe = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), '-loglevel', 'error',
@@ -191,12 +222,8 @@ def process(job: Job, request: Request):
                 files.pop()
                 separate = False
             convert(files, output, audio_only, separate, codec.startswith(('aac', 'mp4a')))
-            name = re.sub(r'[^\w .()-]', '', title).strip(' .') or 'Bajalo'
-            headers = {'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name + '.' + job.action),
-                       'Cache-Control': 'no-store', 'X-Muted': str(int(muted)), 'X-File-Size': str(output.stat().st_size)}
-            response = StreamingResponse(chunks(output), headers=headers,
-                       media_type='audio/mpeg' if audio_only else 'video/mp4',
-                       background=BackgroundTask(cleanup, tmp))
+            headers = {'Content-Disposition': disposition(name, job.action), 'X-Muted': str(int(muted))}
+            response = media_response([output], headers, tmp, 'audio/mpeg' if audio_only else 'video/mp4')
             tmp = None
             return response
     except HTTPException:

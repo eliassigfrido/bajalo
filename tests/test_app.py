@@ -40,3 +40,21 @@ class Tests(unittest.TestCase):
         audio = dict(protocol='https', vcodec='none', acodec='mp4a', language_preference=-1)
         _, selected = formats({'formats': [audio, video]})
         self.assertEqual(selected, audio)
+
+    def test_client_transfer(self):
+        from api.index import Job, client_response, chunks
+        job = Job(url='https://youtu.be/example', action='mp4')
+        with tempfile.TemporaryDirectory() as folder:
+            files = [Path(folder) / name for name in ['video', 'audio']]
+            files[0].write_bytes(b'frame')
+            files[1].write_bytes(b'voice')
+            for limit in [0, 9]:
+                job.client_limit = limit
+                self.assertIsNone(client_response(job, files, None, 'ejemplo', 'aac'))
+            job.client_limit = 10
+            response = client_response(job, files, None, 'ejemplo', 'mp4a.40.2')
+            self.assertEqual(response.headers['X-Track-Sizes'], '5,5')
+            self.assertEqual(response.headers['X-File-Size'], '10')
+            self.assertEqual(response.headers['X-Audio-Codec'], 'aac')
+            self.assertIn('no-store', response.headers['Cache-Control'])
+            self.assertEqual(b''.join(chunks(files)), b'framevoice')

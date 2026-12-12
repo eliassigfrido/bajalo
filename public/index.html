@@ -37,6 +37,11 @@
 </div>
 </div>
 <button id="submit"><i data-icon="download"></i><span>Descargar</span></button>
+<div class="local-actions">
+<input type="file" id="file" accept="audio/*,video/*,.mkv,.webm" hidden>
+<button type="button" id="choose"><i data-icon="folder"></i>Usar archivo de este dispositivo</button>
+<button type="button" id="cancel" hidden>Cancelar</button>
+</div>
 <p id="status" role="status" hidden></p>
 </form>
 <div class="platforms">
@@ -49,11 +54,13 @@
 <footer><span><i data-icon="shield"></i>Sin anuncios · Sin registro</span><button data-modal="privacy">Privacidad</button></footer>
 <dialog id="help"><button aria-label="Cerrar"><i data-icon="close"></i></button>
 <h2>Cómo funciona</h2>
-<ol><li>Copia el enlace de un video público y pégalo en el campo.</li><li>Elige MP4 y una resolución disponible, o MP3 para guardar solo el audio a 320 kb/s.</li><li>Pulsa Descargar. Cuando el archivo esté listo, tu navegador iniciará la descarga.</li></ol>
+<ol><li>Pega un enlace público o selecciona un archivo de tu dispositivo. Los archivos locales mantienen su resolución original.</li><li>Elige MP4 y una resolución disponible, o MP3 para guardar solo el audio a 320 kb/s.</li><li>Pulsa Descargar. Cuando el archivo esté listo, tu navegador iniciará la descarga.</li></ol>
+<p>El navegador procesa los archivos compatibles. La primera vez descarga el motor de conversión (unos 31 MB). Si el dispositivo no puede procesar un enlace, el servidor lo intentará.</p>
 <p>Descarga solo contenido propio o autorizado. Algunas plataformas restringen el acceso. Los archivos grandes pueden superar el límite de 210 MB o el tiempo disponible.</p></dialog>
 <dialog id="privacy"><button aria-label="Cerrar"><i data-icon="close"></i></button>
 <h2>Privacidad</h2>
-<p>Al pegar un enlace válido, Bájalo lo envía a su servidor en Vercel para consultar el video en la plataforma de origen. Los archivos se procesan de forma temporal y se eliminan al terminar la transferencia.</p>
+<p>Al pegar un enlace válido, Bájalo lo envía a su servidor en Vercel para consultar el video en la plataforma de origen. Vercel obtiene las pistas y las envía al navegador. Si el archivo es grande o la conversión local falla, el servidor puede procesar el enlace. Los archivos temporales se eliminan al terminar la transferencia.</p>
+<p>Los archivos que eliges en tu dispositivo se procesan solo en tu navegador. Nunca se suben al servidor.</p>
 <p>No usamos publicidad ni analítica. Solo guardamos el tema elegido en este navegador. Vercel y las plataformas de origen pueden registrar datos técnicos de las solicitudes.</p></dialog>
 </body>
 </html>

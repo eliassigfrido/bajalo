@@ -1,0 +1,8 @@
+FFmpeg.wasm — @ffmpeg/core 0.12.10, single-threaded UMD distribution
+Author: Jerome Wu and contributors. GPL-2.0-or-later (see LICENSE.txt).
+Unmodified ffmpeg-core.js and ffmpeg-core.wasm from:
+https://registry.npmjs.org/@ffmpeg/core/-/core-0.12.10.tgz
+Source, build scripts and upstream dependencies:
+https://github.com/ffmpegwasm/ffmpeg.wasm
+https://github.com/ffmpegwasm/ffmpeg.wasm/blob/main/Dockerfile
+https://ffmpeg.org/
